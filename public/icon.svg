@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#242E34"/>
+  <rect x="38" y="38" width="436" height="436" rx="70" fill="none" stroke="#A8623B" stroke-opacity="0.45" stroke-width="6"/>
+  <path d="M256 154L188 210h24v64h88v-64h24L256 154z" fill="none" stroke="#F8F6F1" stroke-width="14" stroke-linejoin="round"/>
+  <rect x="242" y="218" width="28" height="28" rx="3" fill="#A8623B"/>
+  <text x="256" y="352" text-anchor="middle" font-family="Georgia, serif" font-weight="600" font-size="84" letter-spacing="4" fill="#F8F6F1">F&amp;H</text>
+  <text x="256" y="402" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="600" font-size="28" letter-spacing="8" fill="#A8623B">STORE</text>
+</svg>

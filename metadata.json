@@ -1,0 +1,6 @@
+{
+  "name": "F&H Store",
+  "description": "F&H Store — Evine ve Hayatına Değer Kat. Mutfak & Bıçak, Ev Tekstili, Oyuncak ve Züccaciye web vitrini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

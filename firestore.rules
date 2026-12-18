@@ -1,0 +1,217 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedEmail() && request.auth.token.email == 'fhstore003@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'title', 'description', 'category', 'price', 'compareAtPrice',
+          'imageUrl', 'variants', 'inStock', 'featured',
+          'shopierUrl', 'dolapUrl', 'gardropsUrl', 'whatsappNote',
+          'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'description', 'category', 'price', 'compareAtPrice',
+          'imageUrl', 'variants', 'inStock', 'featured',
+          'shopierUrl', 'dolapUrl', 'gardropsUrl', 'whatsappNote',
+          'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 50 &&
+        data.price is number && data.price >= 0 && data.price <= 10000000 &&
+        data.compareAtPrice is number && data.compareAtPrice >= 0 && data.compareAtPrice <= 10000000 &&
+        data.imageUrl is string && data.imageUrl.size() <= 500 &&
+        data.variants is list && data.variants.size() >= 1 && data.variants.size() <= 12 &&
+        data.variants[0] is string && data.variants[0].size() >= 1 && data.variants[0].size() <= 32 &&
+        data.inStock is bool &&
+        data.featured is bool &&
+        data.shopierUrl is string && data.shopierUrl.size() <= 500 &&
+        data.dolapUrl is string && data.dolapUrl.size() <= 500 &&
+        data.gardropsUrl is string && data.gardropsUrl.size() <= 500 &&
+        data.whatsappNote is string && data.whatsappNote.size() <= 300 &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCampaign(data) {
+      return data.keys().hasAll([
+          'title', 'subtitle', 'badgeText', 'discountPercent',
+          'active', 'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'subtitle', 'badgeText', 'discountPercent',
+          'active', 'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.subtitle is string && data.subtitle.size() <= 240 &&
+        data.badgeText is string && data.badgeText.size() >= 1 && data.badgeText.size() <= 40 &&
+        data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 90 &&
+        data.active is bool &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStoreConfig(data) {
+      return data.keys().hasAll([
+          'storeName', 'tagline', 'whatsappNumber',
+          'shopierStoreUrl', 'dolapStoreUrl', 'gardropsStoreUrl',
+          'androidAppUrl', 'instagramHandle',
+          'tiktokUrl', 'facebookUrl', 'youtubeUrl', 'pinterestUrl',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'storeName', 'tagline', 'whatsappNumber',
+          'shopierStoreUrl', 'dolapStoreUrl', 'gardropsStoreUrl',
+          'androidAppUrl', 'instagramHandle',
+          'tiktokUrl', 'facebookUrl', 'youtubeUrl', 'pinterestUrl',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80 &&
+        data.tagline is string && data.tagline.size() <= 160 &&
+        data.whatsappNumber is string && data.whatsappNumber.size() <= 30 &&
+        data.shopierStoreUrl is string && data.shopierStoreUrl.size() <= 500 &&
+        data.dolapStoreUrl is string && data.dolapStoreUrl.size() <= 500 &&
+        data.gardropsStoreUrl is string && data.gardropsStoreUrl.size() <= 500 &&
+        data.androidAppUrl is string && data.androidAppUrl.size() <= 500 &&
+        data.instagramHandle is string && data.instagramHandle.size() <= 80 &&
+        data.tiktokUrl is string && data.tiktokUrl.size() <= 500 &&
+        data.facebookUrl is string && data.facebookUrl.size() <= 500 &&
+        data.youtubeUrl is string && data.youtubeUrl.size() <= 500 &&
+        data.pinterestUrl is string && data.pinterestUrl.size() <= 500 &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'role', 'createdAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if resource.data.price >= 0 || isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'category', 'price', 'compareAtPrice',
+          'imageUrl', 'variants', 'inStock', 'featured',
+          'shopierUrl', 'dolapUrl', 'gardropsUrl', 'whatsappNote', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    match /campaigns/{campaignId} {
+      allow get: if isValidId(campaignId);
+      allow list: if resource.data.discountPercent >= 0 || isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(campaignId) &&
+        isValidCampaign(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(campaignId) &&
+        isValidCampaign(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'subtitle', 'badgeText', 'discountPercent', 'active', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(campaignId);
+    }
+
+    match /storeConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'main';
+      allow list: if false;
+      allow create: if isAdmin() &&
+        isValidId(configId) &&
+        configId == 'main' &&
+        isValidStoreConfig(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(configId) &&
+        configId == 'main' &&
+        isValidStoreConfig(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'storeName', 'tagline', 'whatsappNumber',
+          'shopierStoreUrl', 'dolapStoreUrl', 'gardropsStoreUrl',
+          'androidAppUrl', 'instagramHandle',
+          'tiktokUrl', 'facebookUrl', 'youtubeUrl', 'pinterestUrl',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin() && resource.data.role == 'admin';
+      allow create: if isAdmin() &&
+        isValidId(userId) &&
+        isValidAdminUser(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(userId) &&
+        isValidAdminUser(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']);
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+  }
+}

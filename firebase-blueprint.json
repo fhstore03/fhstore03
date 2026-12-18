@@ -1,0 +1,298 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Storefront catalog product synced across Android and Web",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Product display title"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000,
+          "description": "Product details and material notes"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "description": "Category label for filtering"
+        },
+        "price": {
+          "type": "number",
+          "description": "Active selling price in TRY"
+        },
+        "compareAtPrice": {
+          "type": "number",
+          "description": "Original price before discount (0 if none)"
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Product image path or HTTPS URL"
+        },
+        "variants": {
+          "type": "array",
+          "description": "Available sizes or options (1 to 12 items)"
+        },
+        "inStock": {
+          "type": "boolean",
+          "description": "Whether the product is available to order"
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether the product is highlighted in featured collection"
+        },
+        "shopierUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Direct Shopier listing URL"
+        },
+        "dolapUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Direct Dolap listing URL"
+        },
+        "gardropsUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Direct Gardrops listing URL"
+        },
+        "whatsappNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional pre-filled WhatsApp note"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID that created the product"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "description",
+        "category",
+        "price",
+        "compareAtPrice",
+        "imageUrl",
+        "variants",
+        "inStock",
+        "featured",
+        "shopierUrl",
+        "dolapUrl",
+        "gardropsUrl",
+        "whatsappNote",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Promotional campaign or seasonal discount announcement",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "subtitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "badgeText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "discountPercent": {
+          "type": "number"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "title",
+        "subtitle",
+        "badgeText",
+        "discountPercent",
+        "active",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreConfig": {
+      "title": "StoreConfig",
+      "description": "Storefront branding and marketplace ordering channels",
+      "type": "object",
+      "properties": {
+        "storeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "tagline": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "whatsappNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30
+        },
+        "shopierStoreUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "dolapStoreUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "gardropsStoreUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "androidAppUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "instagramHandle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "tiktokUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "facebookUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "youtubeUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "pinterestUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "storeName",
+        "tagline",
+        "whatsappNumber",
+        "shopierStoreUrl",
+        "dolapStoreUrl",
+        "gardropsStoreUrl",
+        "androidAppUrl",
+        "instagramHandle",
+        "tiktokUrl",
+        "facebookUrl",
+        "youtubeUrl",
+        "pinterestUrl",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized store administrator record",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Publicly readable catalog products managed by verified store admins"
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Publicly readable storefront promotional campaigns managed by verified store admins"
+    },
+    "/storeConfig/{configId}": {
+      "schema": { "$ref": "#/entities/StoreConfig" },
+      "description": "Storefront profile and WhatsApp/Shopier/Dolap/Gardrops links stored at doc id 'main'"
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Verified administrator allowlist"
+    }
+  }
+}
