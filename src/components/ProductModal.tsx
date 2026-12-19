@@ -200,14 +200,23 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               {product.title}
             </h2>
 
-            <div className="mt-3 flex items-baseline gap-3">
+            <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <span className="text-xl font-semibold tabular-nums text-[#111315]">
                 {formatTRY(product.price)}
               </span>
               {product.compareAtPrice > product.price && (
-                <span className="text-sm tabular-nums text-[#8C8980] line-through">
-                  {formatTRY(product.compareAtPrice)}
-                </span>
+                <>
+                  <span className="text-sm tabular-nums text-[#8C8980] line-through">
+                    {formatTRY(product.compareAtPrice)}
+                  </span>
+                  <span className="text-xs font-semibold tabular-nums text-[#B91C1C]">
+                    · %
+                    {Math.round(
+                      ((product.compareAtPrice - product.price) / product.compareAtPrice) * 100
+                    )}{' '}
+                    indirim
+                  </span>
+                </>
               )}
             </div>
 

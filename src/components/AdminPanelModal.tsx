@@ -8,6 +8,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -16,6 +17,7 @@ import {
 import { signInWithPopup, signOut, User } from 'firebase/auth';
 import {
   Check,
+  CheckCircle2,
   ClipboardList,
   Copy,
   Database,
@@ -27,6 +29,7 @@ import {
   Pencil,
   Plus,
   Receipt,
+  RotateCcw,
   Settings,
   Trash2,
   X,
@@ -67,6 +70,16 @@ import {
   formatOrderStatusLabel,
   formatReceiptDate,
 } from '../utils/receiptUtils';
+import {
+  applyStockTag,
+  isOrderConfirmedStatus,
+  isOrderStockDeducted,
+  isOrderStockRestored,
+  resolveOrderStockAdjustments,
+  STOCK_DEDUCTED_TAG,
+  STOCK_RESTORED_TAG,
+  stripStockTags,
+} from '../utils/stockUtils';
 
 interface AdminPanelModalProps {
   isOpen: boolean;
@@ -811,22 +824,145 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }
   };
 
-  const handleUpdateOrderStatus = async (orderId: string, status: string) => {
+  const applyOrderStockTransaction = async (
+    order: OrderRecord,
+    nextStatus: string,
+    mode: 'auto' | 'deduct' | 'restore' = 'auto'
+  ) => {
     if (!user || !isAdminUser) return;
     setBusy(true);
     try {
-      await updateDoc(doc(db, 'orders', orderId), {
-        status,
-        updatedAt: serverTimestamp(),
+      const orderRef = doc(db, 'orders', order.id);
+      const outcome = await runTransaction(db, async (tx) => {
+        const orderSnap = await tx.get(orderRef);
+        if (!orderSnap.exists()) {
+          throw new Error('Sipariş kaydı bulunamadı.');
+        }
+
+        const freshData = orderSnap.data();
+        const freshNote = String(freshData.adminNote || '');
+        const alreadyDeducted = isOrderStockDeducted(freshNote);
+
+        const freshOrder: Pick<OrderRecord, 'primaryProductId' | 'itemsSummary' | 'itemCount'> = {
+          primaryProductId: String(freshData.primaryProductId || order.primaryProductId || ''),
+          itemsSummary: String(freshData.itemsSummary || order.itemsSummary || ''),
+          itemCount: Number(freshData.itemCount ?? order.itemCount ?? 1),
+        };
+
+        const shouldDeduct =
+          mode === 'deduct'
+            ? !alreadyDeducted
+            : mode === 'auto'
+              ? isOrderConfirmedStatus(nextStatus) && !alreadyDeducted
+              : false;
+
+        const shouldRestore =
+          mode === 'restore'
+            ? alreadyDeducted
+            : mode === 'auto'
+              ? nextStatus === 'cancelled' && alreadyDeducted
+              : false;
+
+        const updatedProducts: { title: string; nextStock: number; delta: number }[] = [];
+        let missingCount = 0;
+
+        if (shouldDeduct || shouldRestore) {
+          const adjustments = resolveOrderStockAdjustments(freshOrder, products);
+          if (adjustments.length > 0) {
+            // Read all product documents before performing any writes (Firestore transaction requirement)
+            const snapshots = await Promise.all(
+              adjustments.map(async (adj) => ({
+                adj,
+                ref: doc(db, 'products', adj.productId),
+                snap: await tx.get(doc(db, 'products', adj.productId)),
+              }))
+            );
+
+            for (const { adj, ref, snap } of snapshots) {
+              if (!snap.exists()) {
+                missingCount += 1;
+                continue;
+              }
+              const pData = snap.data();
+              const currentStock = Number(pData.stock ?? 0);
+              const safeCurrent = Number.isFinite(currentStock) ? Math.max(0, currentStock) : 0;
+              const nextStock = shouldDeduct
+                ? Math.max(0, safeCurrent - adj.quantity)
+                : safeCurrent + adj.quantity;
+              tx.update(ref, {
+                stock: nextStock,
+                updatedAt: serverTimestamp(),
+              });
+              updatedProducts.push({
+                title: String(pData.name || pData.title || adj.productTitle),
+                nextStock,
+                delta: shouldDeduct ? -adj.quantity : adj.quantity,
+              });
+            }
+          }
+        }
+
+        let nextNote = freshNote;
+        if (shouldDeduct && updatedProducts.length > 0) {
+          nextNote = applyStockTag(freshNote, STOCK_DEDUCTED_TAG);
+        } else if (shouldRestore && updatedProducts.length > 0) {
+          nextNote = applyStockTag(freshNote, STOCK_RESTORED_TAG);
+        }
+
+        tx.update(orderRef, {
+          status: nextStatus,
+          adminNote: nextNote,
+          updatedAt: serverTimestamp(),
+        });
+
+        return {
+          shouldDeduct,
+          shouldRestore,
+          updatedProducts,
+          missingCount,
+        };
       });
-      notify('success', 'Sipariş durumu güncellendi.');
+
+      if (outcome.shouldDeduct && outcome.updatedProducts.length > 0) {
+        const preview = outcome.updatedProducts
+          .map((item) => `${item.title} (Kalan stok: ${item.nextStock})`)
+          .join(', ');
+        notify('success', `Satış onaylandı ve stok düşüldü: ${preview}`);
+      } else if (outcome.shouldRestore && outcome.updatedProducts.length > 0) {
+        const preview = outcome.updatedProducts
+          .map((item) => `${item.title} (Güncel stok: ${item.nextStock})`)
+          .join(', ');
+        notify('success', `Sipariş iptal edildi ve stok iade edildi: ${preview}`);
+      } else if (
+        (outcome.shouldDeduct || outcome.shouldRestore) &&
+        outcome.updatedProducts.length === 0
+      ) {
+        notify(
+          'error',
+          'Sipariş durumu güncellendi ancak eşleşen canlı ürün bulunamadığı için stok otomatik değişmedi. Ürünler sekmesinden kontrol edin.'
+        );
+      } else {
+        notify('success', 'Sipariş durumu güncellendi.');
+      }
     } catch (error) {
-      const info = buildFirestoreErrorInfo(error, OperationType.UPDATE, `orders/${orderId}`);
+      const info = buildFirestoreErrorInfo(error, OperationType.UPDATE, `orders/${order.id}`);
       console.error('Firestore Error: ', JSON.stringify(info));
-      notify('error', 'Sipariş durumu güncellenemedi.');
+      notify('error', 'Sipariş veya stok güncellenemedi. Yetki ve ürün bilgilerini kontrol edin.');
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleUpdateOrderStatus = async (order: OrderRecord, status: string) => {
+    await applyOrderStockTransaction(order, status, 'auto');
+  };
+
+  const handleManualStockAction = async (
+    order: OrderRecord,
+    action: 'deduct' | 'restore'
+  ) => {
+    const nextStatus = action === 'restore' ? 'cancelled' : order.status;
+    await applyOrderStockTransaction(order, nextStatus, action);
   };
 
   const handleSaveStoreConfig = async (e: React.FormEvent) => {
@@ -1637,10 +1773,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
               {activeTab === 'orders' && (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-[#111315]">
-                      Sipariş Kayıtları ({orders.length})
-                    </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#111315]">
+                        Sipariş Kayıtları ({orders.length})
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-[#5C5E62]">
+                        Siparişi onayladığınızda (Hazırlanıyor, Kargoda veya Tamamlandı) ürün stoğu otomatik düşülür; iptal edildiğinde geri eklenir.
+                      </p>
+                    </div>
                   </div>
                   {ordersError ? (
                     <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-4 text-xs text-[#991B1B]">
@@ -1652,80 +1793,136 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </div>
                   ) : (
                     <div className="divide-y divide-[#ECEAE4] rounded-xl border border-[#E4DFD5]">
-                      {orders.map((ord) => (
-                        <div
-                          key={ord.id}
-                          className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
-                        >
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <span className="font-semibold text-[#111315]">
-                                {ord.customerName}
-                              </span>
-                              <span className="text-[#5C5E62]">· {ord.channel}</span>
-                              <span className="font-semibold text-[#242E34] tabular-nums">
-                                · {formatTRY(ord.totalAmount)} ({ord.itemCount} adet)
-                              </span>
+                      {orders.map((ord) => {
+                        const stockDeducted = isOrderStockDeducted(ord.adminNote);
+                        const stockRestored = isOrderStockRestored(ord.adminNote);
+                        const isConfirmed = isOrderConfirmedStatus(ord.status);
+                        const cleanAdminNote = stripStockTags(ord.adminNote);
+                        return (
+                          <div
+                            key={ord.id}
+                            className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span className="font-semibold text-[#111315]">
+                                  {ord.customerName}
+                                </span>
+                                <span className="text-[#5C5E62]">· {ord.channel}</span>
+                                <span className="font-semibold text-[#242E34] tabular-nums">
+                                  · {formatTRY(ord.totalAmount)} ({ord.itemCount} adet)
+                                </span>
+                                {stockDeducted ? (
+                                  <span className="font-medium text-[#166534]">· Stok düşüldü</span>
+                                ) : stockRestored ? (
+                                  <span className="font-medium text-[#5C5E62]">
+                                    · Stok iade edildi
+                                  </span>
+                                ) : isConfirmed ? (
+                                  <span className="font-medium text-[#B45309]">
+                                    · Stok henüz düşülmedi
+                                  </span>
+                                ) : null}
+                              </div>
+                              <p className="text-xs text-[#4A4C50]">{ord.itemsSummary}</p>
+                              {(ord.customerPhone || ord.customerNote) && (
+                                <p className="text-[11px] text-[#5C5E62]">
+                                  {ord.customerPhone}{' '}
+                                  {ord.customerNote ? `· ${ord.customerNote}` : ''}
+                                </p>
+                              )}
+                              {cleanAdminNote && (
+                                <p className="text-[11px] text-[#8C8980]">{cleanAdminNote}</p>
+                              )}
                             </div>
-                            <p className="text-xs text-[#4A4C50]">{ord.itemsSummary}</p>
-                            {(ord.customerPhone || ord.customerNote) && (
-                              <p className="text-[11px] text-[#5C5E62]">
-                                {ord.customerPhone} {ord.customerNote ? `· ${ord.customerNote}` : ''}
-                              </p>
-                            )}
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {ord.status === 'pending' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleUpdateOrderStatus(ord, 'completed')}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-[#166534] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#14532D] disabled:opacity-60"
+                                  title="Satışı onayla ve stoğu otomatik düş"
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Satışı Onayla</span>
+                                </button>
+                              )}
+                              {isConfirmed && !stockDeducted && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleManualStockAction(ord, 'deduct')}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#F59E0B] bg-[#FFFBEB] px-2.5 py-1.5 text-xs font-semibold text-[#92400E] hover:bg-[#FEF3C7] disabled:opacity-60"
+                                  title="Bu onaylı siparişin adedini ürün stoğundan düş"
+                                >
+                                  <span>Stoktan Düş</span>
+                                </button>
+                              )}
+                              {stockDeducted && ord.status !== 'cancelled' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleManualStockAction(ord, 'restore')}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#DCD6C8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#5C5E62] hover:bg-[#FEF2F2] hover:text-[#991B1B] disabled:opacity-60"
+                                  title="Siparişi iptal et ve stoğu geri ekle"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>İptal &amp; İade</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const unitApprox =
+                                    ord.itemCount > 0
+                                      ? Math.round(ord.totalAmount / ord.itemCount)
+                                      : ord.totalAmount;
+                                  onOpenReceipt({
+                                    receiptNo: buildReceiptNo(ord.id),
+                                    createdAtText: formatReceiptDate(
+                                      ord.createdAt?.toDate?.() ?? new Date()
+                                    ),
+                                    channel: ord.channel,
+                                    statusText: formatOrderStatusLabel(ord.status),
+                                    customerName: ord.customerName,
+                                    customerPhone: ord.customerPhone,
+                                    customerNote: ord.customerNote,
+                                    items: [
+                                      {
+                                        title: ord.itemsSummary || 'Mağaza Siparişi',
+                                        quantity: ord.itemCount || 1,
+                                        unitPrice: unitApprox,
+                                        lineTotal: ord.totalAmount,
+                                      },
+                                    ],
+                                    subtotal: ord.totalAmount + (ord.discountApplied || 0),
+                                    discountApplied: ord.discountApplied || 0,
+                                    totalAmount: ord.totalAmount,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#DCD6C8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#242E34] hover:bg-[#F8F6F1]"
+                                title="Sipariş fişi / belge oluştur"
+                              >
+                                <Receipt className="h-3.5 w-3.5 text-[#A8623B]" aria-hidden="true" />
+                                <span>Fiş / Belge</span>
+                              </button>
+                              <select
+                                value={ord.status}
+                                disabled={busy}
+                                onChange={(e) => handleUpdateOrderStatus(ord, e.target.value)}
+                                className="rounded-lg border border-[#DCD6C8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#111315]"
+                              >
+                                <option value="pending">Beklemede</option>
+                                <option value="preparing">Hazırlanıyor</option>
+                                <option value="shipped">Kargoda</option>
+                                <option value="completed">Tamamlandı</option>
+                                <option value="cancelled">İptal</option>
+                              </select>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const unitApprox =
-                                  ord.itemCount > 0
-                                    ? Math.round(ord.totalAmount / ord.itemCount)
-                                    : ord.totalAmount;
-                                onOpenReceipt({
-                                  receiptNo: buildReceiptNo(ord.id),
-                                  createdAtText: formatReceiptDate(
-                                    ord.createdAt?.toDate?.() ?? new Date()
-                                  ),
-                                  channel: ord.channel,
-                                  statusText: formatOrderStatusLabel(ord.status),
-                                  customerName: ord.customerName,
-                                  customerPhone: ord.customerPhone,
-                                  customerNote: ord.customerNote,
-                                  items: [
-                                    {
-                                      title: ord.itemsSummary || 'Mağaza Siparişi',
-                                      quantity: ord.itemCount || 1,
-                                      unitPrice: unitApprox,
-                                      lineTotal: ord.totalAmount,
-                                    },
-                                  ],
-                                  subtotal: ord.totalAmount + (ord.discountApplied || 0),
-                                  discountApplied: ord.discountApplied || 0,
-                                  totalAmount: ord.totalAmount,
-                                });
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#DCD6C8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#242E34] hover:bg-[#F8F6F1]"
-                              title="Sipariş fişi / belge oluştur"
-                            >
-                              <Receipt className="h-3.5 w-3.5 text-[#A8623B]" aria-hidden="true" />
-                              <span>Fiş / Belge</span>
-                            </button>
-                            <select
-                              value={ord.status}
-                              disabled={busy}
-                              onChange={(e) => handleUpdateOrderStatus(ord.id, e.target.value)}
-                              className="rounded-lg border border-[#DCD6C8] bg-white px-2.5 py-1.5 text-xs font-medium text-[#111315]"
-                            >
-                              <option value="pending">Beklemede</option>
-                              <option value="preparing">Hazırlanıyor</option>
-                              <option value="shipped">Kargoda</option>
-                              <option value="completed">Tamamlandı</option>
-                              <option value="cancelled">İptal</option>
-                            </select>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

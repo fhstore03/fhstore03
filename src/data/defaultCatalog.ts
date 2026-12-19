@@ -75,7 +75,7 @@ export const PREVIEW_CATEGORIES: Category[] = [
 export const PREVIEW_CAMPAIGNS: Campaign[] = [
   {
     id: 'preview_campaign_1',
-    title: 'Mutfak & Ev Tekstili Seçkisinde Açılışa Özel Fırsat',
+    title: 'Mutfak & Ev Tekstili Ürünlerinde Açılışa Özel Fırsat',
     subtitle: 'WhatsApp ve Shopier siparişlerinde aynı gün hızlı kargo',
     badgeText: 'Yeni Sezon',
     discountPercent: 15,

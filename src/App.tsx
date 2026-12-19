@@ -16,6 +16,7 @@ import {
   ArrowRight,
   ExternalLink,
   Menu,
+  Percent,
   Search,
   Share2,
   ShoppingBag,
@@ -78,6 +79,7 @@ import { getShareableStoreUrl } from './utils/shareUtils';
 
 const CART_STORAGE_KEY = 'fh_store_cart_v1';
 const LAST_RECEIPT_STORAGE_KEY = 'fh_last_receipt_v1';
+const DISCOUNT_TAB = '__indirimli__';
 
 type SortOrder = 'featured' | 'price-asc' | 'price-desc';
 
@@ -577,10 +579,20 @@ export default function App() {
     return ['Tümü', ...merged];
   }, [categoriesList, products, hasAnyGiyimInDb, hideDefaultGiyim]);
 
+  const discountedCount = useMemo(
+    () => products.filter((p) => p.compareAtPrice > p.price).length,
+    [products]
+  );
+
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLocaleLowerCase('tr-TR');
     const list = products.filter((p) => {
-      const matchesCategory = selectedCategory === 'Tümü' || p.category === selectedCategory;
+      const matchesCategory =
+        selectedCategory === 'Tümü'
+          ? true
+          : selectedCategory === DISCOUNT_TAB
+            ? p.compareAtPrice > p.price
+            : p.category === selectedCategory;
       const matchesQuery =
         !q ||
         p.title.toLocaleLowerCase('tr-TR').includes(q) ||
@@ -594,6 +606,15 @@ export default function App() {
     }
     if (sortOrder === 'price-desc') {
       return [...list].sort((a, b) => b.price - a.price);
+    }
+    if (selectedCategory === DISCOUNT_TAB) {
+      return [...list].sort((a, b) => {
+        const pctA =
+          a.compareAtPrice > a.price ? (a.compareAtPrice - a.price) / a.compareAtPrice : 0;
+        const pctB =
+          b.compareAtPrice > b.price ? (b.compareAtPrice - b.price) / b.compareAtPrice : 0;
+        return pctB - pctA;
+      });
     }
     return [...list].sort((a, b) => Number(b.featured) - Number(a.featured));
   }, [products, selectedCategory, searchQuery, sortOrder]);
@@ -669,8 +690,9 @@ export default function App() {
   const youtubeUrl = sanitizeExternalUrl(storeConfig.youtubeUrl);
   const pinterestUrl = sanitizeExternalUrl(storeConfig.pinterestUrl);
 
-  const announcementBannerTitle =
-    activeCampaign?.title || storeConfig.announcement || '';
+  const announcementBannerTitle = (
+    activeCampaign?.title || storeConfig.announcement || ''
+  ).replace(/seçkisinde/gi, 'Ürünlerinde');
   const announcementBannerSubtitle = activeCampaign?.subtitle || '';
 
   return (
@@ -689,6 +711,16 @@ export default function App() {
                     {announcementBannerSubtitle}
                   </span>
                 </>
+              )}
+              {discountedCount > 0 && (
+                <a
+                  href="#koleksiyon"
+                  onClick={() => setSelectedCategory(DISCOUNT_TAB)}
+                  className="ml-1.5 inline-flex items-center gap-1 font-semibold text-[#FDE68A] underline underline-offset-2 hover:text-white whitespace-nowrap shrink-0"
+                >
+                  <span>İndirimleri Gör</span>
+                  <span className="tabular-nums">({discountedCount})</span>
+                </a>
               )}
             </div>
             <button
@@ -1047,23 +1079,53 @@ export default function App() {
             </div>
 
             <div className="mt-5 flex items-center gap-2 overflow-x-auto pb-2">
-              {categoryTabs.map((cat) => {
-                const isActive = selectedCategory === cat;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`min-h-[40px] rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      isActive
-                        ? 'bg-[#242E34] text-white'
-                        : 'border border-[#E4DFD5] bg-white text-[#555D63] hover:bg-[#EFECE4] hover:text-[#242E34]'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                );
-              })}
+              <button
+                type="button"
+                onClick={() => setSelectedCategory('Tümü')}
+                className={`min-h-[40px] rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  selectedCategory === 'Tümü'
+                    ? 'bg-[#242E34] text-white'
+                    : 'border border-[#E4DFD5] bg-white text-[#555D63] hover:bg-[#EFECE4] hover:text-[#242E34]'
+                }`}
+              >
+                Tümü
+              </button>
+
+              {discountedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory(DISCOUNT_TAB)}
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    selectedCategory === DISCOUNT_TAB
+                      ? 'bg-[#B91C1C] text-white'
+                      : 'border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] hover:bg-[#FEE2E2]'
+                  }`}
+                >
+                  <Percent className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>İndirimli Ürünler</span>
+                  <span className="tabular-nums opacity-90">({discountedCount})</span>
+                </button>
+              )}
+
+              {categoryTabs
+                .filter((cat) => cat !== 'Tümü')
+                .map((cat) => {
+                  const isActive = selectedCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`min-h-[40px] rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        isActive
+                          ? 'bg-[#242E34] text-white'
+                          : 'border border-[#E4DFD5] bg-white text-[#555D63] hover:bg-[#EFECE4] hover:text-[#242E34]'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
             </div>
 
             {productsLoading ? (
@@ -1134,14 +1196,25 @@ export default function App() {
                             </button>
                           </h3>
 
-                          <div className="mt-2 flex items-baseline gap-2.5">
+                          <div className="mt-2 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
                             <span className="text-base font-semibold tabular-nums text-[#242E34]">
                               {formatTRY(product.price)}
                             </span>
                             {product.compareAtPrice > product.price && (
-                              <span className="text-xs tabular-nums text-[#8C8980] line-through">
-                                {formatTRY(product.compareAtPrice)}
-                              </span>
+                              <>
+                                <span className="text-xs tabular-nums text-[#8C8980] line-through">
+                                  {formatTRY(product.compareAtPrice)}
+                                </span>
+                                <span className="text-xs font-semibold tabular-nums text-[#B91C1C]">
+                                  · %
+                                  {Math.round(
+                                    ((product.compareAtPrice - product.price) /
+                                      product.compareAtPrice) *
+                                      100
+                                  )}{' '}
+                                  indirim
+                                </span>
+                              </>
                             )}
                           </div>
                         </div>
