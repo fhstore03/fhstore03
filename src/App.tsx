@@ -3,13 +3,10 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   collection,
   doc,
-  getDoc,
   limit,
   onSnapshot,
   query,
   QueryConstraint,
-  serverTimestamp,
-  setDoc,
   where,
 } from 'firebase/firestore';
 import {
@@ -109,14 +106,6 @@ export default function App() {
 
   const [liveCategories, setLiveCategories] = useState<Category[]>([]);
   const [hasLiveCategories, setHasLiveCategories] = useState(false);
-  const [hasAnyGiyimInDb, setHasAnyGiyimInDb] = useState(false);
-  const [hideDefaultGiyim, setHideDefaultGiyim] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('fh_hide_default_giyim_v1') === '1';
-    } catch {
-      return false;
-    }
-  });
 
   const [liveProducts, setLiveProducts] = useState<Product[]>([]);
   const [hasLiveProducts, setHasLiveProducts] = useState(false);
@@ -216,9 +205,6 @@ export default function App() {
               updatedAt: data.updatedAt ?? null,
             };
           });
-          setHasAnyGiyimInDb(
-            allDocs.some((c) => c.name.toLocaleLowerCase('tr-TR').includes('giyim'))
-          );
           const items: Category[] = allDocs.filter((c) => c.name.length > 0 && c.active);
           items.sort((a, b) => a.sortOrder - b.sortOrder);
           setHasLiveCategories(!snapshot.empty);
@@ -238,10 +224,10 @@ export default function App() {
     const subscribeProducts = (mode: 'active' | 'price' | 'all') => {
       const constraints: QueryConstraint[] =
         mode === 'active'
-          ? [where('active', '==', true), limit(100)]
+          ? [where('active', '==', true), limit(250)]
           : mode === 'price'
-            ? [where('price', '>=', 0), limit(100)]
-            : [limit(100)];
+            ? [where('price', '>=', 0), limit(250)]
+            : [limit(250)];
       const q = query(collection(db, 'products'), ...constraints);
       activeUnsubProducts = onSnapshot(
         q,
@@ -252,11 +238,7 @@ export default function App() {
               const rawPrice = Number(data.price ?? 0);
               const rawSalePrice = Number(data.salePrice ?? 0);
               const hasValidSale = rawSalePrice > 0 && rawSalePrice < rawPrice;
-              const sellingPrice = hasValidSale
-                ? rawSalePrice
-                : rawSalePrice > 0
-                  ? rawSalePrice
-                  : rawPrice;
+              const sellingPrice = hasValidSale ? rawSalePrice : rawPrice;
               const comparePrice = hasValidSale
                 ? rawPrice
                 : Number(data.compareAtPrice ?? data.oldPrice ?? 0);
@@ -482,7 +464,7 @@ export default function App() {
   );
 
   const rawProducts = hasLiveProducts ? liveProducts : PREVIEW_PRODUCTS;
-  const campaigns = hasLiveCampaigns ? liveCampaigns : PREVIEW_CAMPAIGNS;
+  const campaigns = hasLiveCampaigns ? liveCampaigns : hasLiveProducts ? [] : PREVIEW_CAMPAIGNS;
   const activeCampaign = useMemo(
     () => campaigns.find((c) => c.active) || null,
     [campaigns]
@@ -512,87 +494,45 @@ export default function App() {
     });
   }, [rawProducts, activeCampaign]);
 
-  useEffect(() => {
-    const syncPreference = () => {
-      try {
-        setHideDefaultGiyim(localStorage.getItem('fh_hide_default_giyim_v1') === '1');
-      } catch {
-        // Ignore storage errors
-      }
-    };
-    window.addEventListener('fh-categories-preference-changed', syncPreference);
-    return () => window.removeEventListener('fh-categories-preference-changed', syncPreference);
-  }, []);
-
-  useEffect(() => {
-    if (
-      !authReady ||
-      !user?.emailVerified ||
-      user.email !== 'fhstore003@gmail.com' ||
-      !hasLiveCategories ||
-      hasAnyGiyimInDb ||
-      hideDefaultGiyim
-    ) {
-      return;
-    }
-    try {
-      if (localStorage.getItem('fh_seeded_giyim_v1') === '1') return;
-    } catch {
-      // Ignore storage errors
-    }
-
-    const seedGiyim = async () => {
-      try {
-        const existingSnap = await getDoc(doc(db, 'categories', 'cat_giyim'));
-        if (!existingSnap.exists()) {
-          await setDoc(doc(db, 'categories', 'cat_giyim'), {
-            name: 'Giyim & Aksesuar',
-            iconKey: 'shirt',
-            sortOrder: liveCategories.length + 1,
-            active: true,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        try {
-          localStorage.setItem('fh_seeded_giyim_v1', '1');
-        } catch {
-          // Ignore storage errors
-        }
-      } catch {
-        // Ignore background seed failure if permissions are restricted
-      }
-    };
-    void seedGiyim();
-  }, [authReady, user, hasLiveCategories, hasAnyGiyimInDb, hideDefaultGiyim, liveCategories.length]);
-
   const categoriesList = hasLiveCategories ? liveCategories : PREVIEW_CATEGORIES;
 
   const categoryTabs = useMemo(() => {
     const names = categoriesList.map((c) => c.name).filter(Boolean);
-    const productCatNames = products.map((p) => p.category).filter(Boolean);
-    const merged = Array.from(new Set([...names, ...productCatNames]));
-    const hasGiyimTab = merged.some((n) => n.toLocaleLowerCase('tr-TR').includes('giyim'));
-    if (!hasGiyimTab && !hasAnyGiyimInDb && !hideDefaultGiyim) {
-      merged.push('Giyim & Aksesuar');
-    }
+    const knownCategoryIds = new Set(categoriesList.map((c) => c.id).filter(Boolean));
+    const orphanProductCatNames = products
+      .filter((p) => !p.categoryId || !knownCategoryIds.has(p.categoryId))
+      .map((p) => p.category)
+      .filter(Boolean);
+    const merged = Array.from(new Set([...names, ...orphanProductCatNames]));
     return ['Tümü', ...merged];
-  }, [categoriesList, products, hasAnyGiyimInDb, hideDefaultGiyim]);
+  }, [categoriesList, products]);
 
   const discountedCount = useMemo(
     () => products.filter((p) => p.compareAtPrice > p.price).length,
     [products]
   );
 
+  const selectedCategoryObj = useMemo(
+    () =>
+      categoriesList.find(
+        (c) => c.name.toLocaleLowerCase('tr-TR') === selectedCategory.toLocaleLowerCase('tr-TR')
+      ) || null,
+    [categoriesList, selectedCategory]
+  );
+
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLocaleLowerCase('tr-TR');
+    const selectedLower = selectedCategory.toLocaleLowerCase('tr-TR');
     const list = products.filter((p) => {
       const matchesCategory =
         selectedCategory === 'Tümü'
           ? true
           : selectedCategory === DISCOUNT_TAB
             ? p.compareAtPrice > p.price
-            : p.category === selectedCategory;
+            : Boolean(
+                (selectedCategoryObj && p.categoryId && p.categoryId === selectedCategoryObj.id) ||
+                  p.category.toLocaleLowerCase('tr-TR') === selectedLower
+              );
       const matchesQuery =
         !q ||
         p.title.toLocaleLowerCase('tr-TR').includes(q) ||

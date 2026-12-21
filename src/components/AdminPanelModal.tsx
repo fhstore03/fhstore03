@@ -21,6 +21,7 @@ import {
   ClipboardList,
   Copy,
   Database,
+  FileUp,
   FolderTree,
   LogIn,
   LogOut,
@@ -41,6 +42,8 @@ import {
   PREVIEW_PRODUCTS,
   STUDIO_IMAGE_PRESETS,
 } from '../data/defaultCatalog';
+import { HTML_IMPORTED_CATALOG } from '../data/importedHtmlCatalog';
+import { CatalogImportSection } from './CatalogImportSection';
 import {
   auth,
   buildFirestoreErrorInfo,
@@ -97,7 +100,7 @@ interface AdminPanelModalProps {
   onClose: () => void;
 }
 
-type AdminTab = 'products' | 'categories' | 'campaigns' | 'orders' | 'settings';
+type AdminTab = 'products' | 'categories' | 'campaigns' | 'orders' | 'import' | 'settings';
 
 const BOOTSTRAP_ADMIN_EMAIL = 'fhstore003@gmail.com';
 
@@ -148,12 +151,16 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [pSalePrice, setPSalePrice] = useState('0');
   const [pStock, setPStock] = useState('10');
   const [pDescription, setPDescription] = useState('');
-  const [pImageUrl, setPImageUrl] = useState(STUDIO_IMAGE_PRESETS[0].url);
+  const [pImageUrl, setPImageUrl] = useState('');
   const [pActive, setPActive] = useState(true);
   const [pFeatured, setPFeatured] = useState(true);
   const [pShopierUrl, setPShopierUrl] = useState('');
   const [pDolapUrl, setPDolapUrl] = useState('');
   const [pGardropsUrl, setPGardropsUrl] = useState('');
+
+  // Admin live raw products (includes inactive items & excludes temporary campaign overlays)
+  const [adminProducts, setAdminProducts] = useState<Product[]>([]);
+  const [hasLiveAdminProducts, setHasLiveAdminProducts] = useState(false);
 
   // Admin live categories (includes inactive categories too)
   const [adminCategories, setAdminCategories] = useState<Category[]>([]);
@@ -271,6 +278,71 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   }, [isOpen, isAdminUser]);
 
   useEffect(() => {
+    if (!isOpen || !isAdminUser) return;
+    const q = query(collection(db, 'products'), limit(250));
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        const list: Product[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          const rawPrice = Number(data.price ?? 0);
+          const rawSalePrice = Number(data.salePrice ?? 0);
+          const hasValidSale = rawSalePrice > 0 && rawSalePrice < rawPrice;
+          const sellingPrice = hasValidSale ? rawSalePrice : rawPrice;
+          const comparePrice = hasValidSale ? rawPrice : 0;
+          const stock = Number(
+            data.stock !== undefined
+              ? data.stock
+              : data.inStock === false
+                ? 0
+                : 10
+          );
+          const active = data.active !== undefined ? Boolean(data.active) : true;
+          const rawVariants = Array.isArray(data.variants)
+            ? data.variants
+            : Array.isArray(data.sizes)
+              ? data.sizes
+              : ['Standart'];
+          return {
+            id: d.id,
+            title: String(data.name || data.title || ''),
+            description: String(data.description || ''),
+            categoryId: String(data.categoryId || ''),
+            category: String(data.categoryName || data.category || 'Genel'),
+            price: sellingPrice,
+            compareAtPrice: comparePrice,
+            stock,
+            imageUrl: String(data.imageUrl || data.image || data.photoUrl || ''),
+            variants: rawVariants.map(String),
+            inStock: active && (data.inStock !== undefined ? Boolean(data.inStock) && stock > 0 : stock > 0),
+            featured: Boolean(data.featured),
+            active,
+            shopierUrl: String(data.shopierUrl || data.storeUrl || ''),
+            dolapUrl: String(data.dolapUrl || ''),
+            gardropsUrl: String(data.gardropsUrl || ''),
+            whatsappNote: String(data.whatsappNote || ''),
+            ownerId: String(data.ownerId || ''),
+            createdAt: data.createdAt ?? null,
+            updatedAt: data.updatedAt ?? null,
+          };
+        });
+        list.sort((a, b) => {
+          const ta = a.updatedAt?.toMillis?.() ?? a.createdAt?.toMillis?.() ?? 0;
+          const tb = b.updatedAt?.toMillis?.() ?? b.createdAt?.toMillis?.() ?? 0;
+          return tb - ta;
+        });
+        setHasLiveAdminProducts(!snapshot.empty);
+        setAdminProducts(list);
+      },
+      (error) => {
+        const info = buildFirestoreErrorInfo(error, OperationType.LIST, 'products');
+        console.error('Firestore Error: ', JSON.stringify(info));
+      }
+    );
+    return unsub;
+  }, [isOpen, isAdminUser]);
+
+  useEffect(() => {
     if (!isOpen || !isAdminUser || activeTab !== 'orders') return;
     setOrdersError('');
     const q = query(collection(db, 'orders'), limit(50));
@@ -346,7 +418,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     setPSalePrice('0');
     setPStock('10');
     setPDescription('');
-    setPImageUrl(STUDIO_IMAGE_PRESETS[0].url);
+    setPImageUrl('');
     setPActive(true);
     setPFeatured(true);
     setPShopierUrl('');
@@ -411,7 +483,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     };
 
     try {
-      if (editingProductId && hasLiveProducts) {
+      if (editingProductId && productsLiveInDb) {
         await updateDoc(doc(db, 'products', editingProductId), payload);
         notify('success', 'Ürün Android ve Web vitrininde güncellendi.');
       } else {
@@ -436,7 +508,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   };
 
   const handleDeleteProduct = async (productId: string) => {
-    if (!user || !isAdminUser || !hasLiveProducts) return;
+    if (!user || !isAdminUser || !productsLiveInDb) return;
     setBusy(true);
     try {
       await deleteDoc(doc(db, 'products', productId));
@@ -451,6 +523,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }
   };
 
+  const effectiveProducts = hasLiveAdminProducts ? adminProducts : products;
+  const productsLiveInDb = hasLiveAdminProducts || hasLiveProducts;
   const effectiveCategories = hasLiveAdminCategories ? adminCategories : categories;
   const categoriesLiveInDb = hasLiveAdminCategories || hasLiveCategories;
 
@@ -867,7 +941,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         let missingCount = 0;
 
         if (shouldDeduct || shouldRestore) {
-          const adjustments = resolveOrderStockAdjustments(freshOrder, products);
+          const adjustments = resolveOrderStockAdjustments(freshOrder, effectiveProducts);
           if (adjustments.length > 0) {
             // Read all product documents before performing any writes (Firestore transaction requirement)
             const snapshots = await Promise.all(
@@ -1136,7 +1210,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 }`}
               >
                 <Package className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Ürünler ({products.length})</span>
+                <span>Ürünler ({effectiveProducts.length})</span>
               </button>
               <button
                 type="button"
@@ -1173,6 +1247,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               >
                 <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Siparişler</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('import')}
+                className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'import'
+                    ? 'bg-[#242E34] text-white'
+                    : 'text-[#4A4C50] hover:bg-white'
+                }`}
+              >
+                <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Katalog Aktar ({HTML_IMPORTED_CATALOG.products.length})</span>
               </button>
               <button
                 type="button"
@@ -1402,11 +1488,11 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   <div className="space-y-4 lg:col-span-7">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <h3 className="text-sm font-semibold text-[#111315]">
-                        {hasLiveProducts
+                        {productsLiveInDb
                           ? 'Android & Web Ortak Veritabanı Ürünleri'
                           : 'Önizleme Kataloğu (Veritabanında Henüz Ürün Yok)'}
                       </h3>
-                      {!hasLiveProducts && (
+                      {!productsLiveInDb && (
                         <button
                           type="button"
                           disabled={busy}
@@ -1420,14 +1506,25 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </div>
 
                     <div className="divide-y divide-[#ECEAE4] rounded-xl border border-[#E4DFD5]">
-                      {products.map((product) => (
+                      {effectiveProducts.map((product) => (
                         <div key={product.id} className="flex items-center justify-between gap-4 p-3.5">
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-sm font-semibold text-[#111315]">
                               {product.title}
+                              {!product.active && (
+                                <span className="ml-2 text-[11px] font-medium text-[#991B1B]">
+                                  · Pasif
+                                </span>
+                              )}
                             </p>
                             <p className="mt-0.5 text-xs text-[#5C5E62] tabular-nums">
-                              {product.category} · {formatTRY(product.price)} · Stok: {product.stock}
+                              {product.category} · {formatTRY(product.price)}
+                              {product.compareAtPrice > product.price && (
+                                <span className="ml-1.5 line-through text-[#8D9297]">
+                                  {formatTRY(product.compareAtPrice)}
+                                </span>
+                              )}{' '}
+                              · Stok: {product.stock}
                             </p>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
@@ -1439,7 +1536,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             >
                               <Pencil className="h-3.5 w-3.5" />
                             </button>
-                            {hasLiveProducts && (
+                            {productsLiveInDb && (
                               <button
                                 type="button"
                                 disabled={busy}
@@ -1926,6 +2023,19 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </div>
                   )}
                 </div>
+              )}
+
+              {activeTab === 'import' && user && (
+                <CatalogImportSection
+                  existingCategories={effectiveCategories}
+                  storeConfig={storeConfig}
+                  hasLiveAndroidSettings={hasLiveAndroidSettings}
+                  hasLiveWebConfig={hasLiveWebConfig}
+                  userId={user.uid}
+                  busy={busy}
+                  setBusy={setBusy}
+                  notify={notify}
+                />
               )}
 
               {activeTab === 'settings' && (
