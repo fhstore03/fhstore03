@@ -103,3 +103,23 @@ export function resolveChannelUrl(
   if (specific) return specific;
   return sanitizeExternalUrl(storeFallbackUrl);
 }
+
+export function buildWholesaleWhatsAppUrl(
+  config: StoreConfig,
+  productTitle?: string,
+  quantityHint?: number
+): string {
+  const phone = normalizeWhatsAppNumber(config.whatsappNumber);
+  if (!phone) return '';
+  const lines = [
+    `Merhaba ${config.storeName}, toptan / kurumsal alım için fiyat teklifi almak istiyorum.`,
+  ];
+  if (productTitle) {
+    lines.push(`• Ürün: ${productTitle}`);
+  }
+  if (quantityHint && quantityHint > 0) {
+    lines.push(`• Tahmini Adet: ${quantityHint}+`);
+  }
+  lines.push('• Koli / toplu fiyat ve kargo koşullarını paylaşabilir misiniz?');
+  return `https://wa.me/${phone}?text=${encodeURIComponent(lines.join('\n'))}`;
+}

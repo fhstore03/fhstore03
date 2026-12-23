@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
-import { ExternalLink, Minus, Plus, Receipt, Share2, ShoppingBag, X } from 'lucide-react';
+import { Boxes, ExternalLink, Minus, Plus, Receipt, Share2, ShoppingBag, X } from 'lucide-react';
 import { auth, db } from '../firebase';
 import { OrderChannel, OrderReceiptData, Product, StoreConfig } from '../types';
 import {
   buildSingleProductWhatsAppUrl,
+  buildWholesaleWhatsAppUrl,
   formatTRY,
   resolveChannelUrl,
 } from '../utils/orderLinks';
@@ -57,6 +58,11 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     activeVariant,
     safeQty,
     storeConfig
+  );
+  const wholesaleUrl = buildWholesaleWhatsAppUrl(
+    storeConfig,
+    product.title,
+    Math.max(10, safeQty)
   );
   const shopierUrl = resolveChannelUrl(product.shopierUrl, storeConfig.shopierStoreUrl);
   const dolapUrl = resolveChannelUrl(product.dolapUrl, storeConfig.dolapStoreUrl);
@@ -393,6 +399,18 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 <Receipt className="h-3.5 w-3.5 text-[#A8623B]" aria-hidden="true" />
                 <span>Sipariş Bilgi Fişi / Belge Oluştur</span>
               </button>
+            )}
+
+            {wholesaleUrl && (
+              <a
+                href={wholesaleUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[38px] w-full items-center justify-center gap-2 rounded-lg border border-[#E4DFD5] bg-white px-3 py-2 text-xs font-semibold text-[#242E34] transition-colors hover:bg-[#F8F6F1]"
+              >
+                <Boxes className="h-3.5 w-3.5 text-[#A8623B]" aria-hidden="true" />
+                <span>Toptan / Koli Fiyatı Teklifi Al</span>
+              </a>
             )}
           </div>
         </div>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   addDoc,
   collection,
@@ -14,7 +14,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { signInWithPopup, signOut, User } from 'firebase/auth';
+import { signInWithPopup, signInWithRedirect, signOut, User } from 'firebase/auth';
 import {
   Check,
   CheckCircle2,
@@ -26,23 +26,26 @@ import {
   LogIn,
   LogOut,
   Megaphone,
+  Minus,
   Package,
   Pencil,
   Plus,
   Receipt,
   RotateCcw,
+  Search,
   Settings,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import {
   DEFAULT_STORE_CONFIG,
-  PREVIEW_CAMPAIGNS,
   PREVIEW_CATEGORIES,
   PREVIEW_PRODUCTS,
   STUDIO_IMAGE_PRESETS,
 } from '../data/defaultCatalog';
 import { HTML_IMPORTED_CATALOG } from '../data/importedHtmlCatalog';
+import { AdminTeamSection } from './AdminTeamSection';
 import { CatalogImportSection } from './CatalogImportSection';
 import {
   auth,
@@ -100,7 +103,7 @@ interface AdminPanelModalProps {
   onClose: () => void;
 }
 
-type AdminTab = 'products' | 'categories' | 'campaigns' | 'orders' | 'import' | 'settings';
+type AdminTab = 'products' | 'categories' | 'campaigns' | 'orders' | 'import' | 'admins' | 'settings';
 
 const BOOTSTRAP_ADMIN_EMAIL = 'fhstore003@gmail.com';
 
@@ -135,6 +138,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const statusTimerRef = useRef<number | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<{ code: string; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -143,6 +149,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [ordersError, setOrdersError] = useState<string>('');
 
   // Product form state (aligned with Android schema)
+  const [adminProductSearch, setAdminProductSearch] = useState('');
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [pName, setPName] = useState('');
   const [pCategoryId, setPCategoryId] = useState(categories[0]?.id || 'cat_mutfak');
@@ -393,20 +400,108 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   const notify = (type: 'success' | 'error', text: string) => {
     setStatusMessage({ type, text });
-    setTimeout(() => setStatusMessage(null), 4000);
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+    }
+    statusTimerRef.current = window.setTimeout(
+      () => {
+        setStatusMessage(null);
+        statusTimerRef.current = null;
+      },
+      type === 'error' ? 12000 : 4500
+    );
+  };
+
+  const describeAuthError = (error: unknown): { code: string; message: string } => {
+    const rawCode =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+
+    switch (rawCode) {
+      case 'auth/unauthorized-domain':
+        return {
+          code: rawCode,
+          message: `Bu site adresi (${hostname}) Firebase giriş izni listesinde yok. Firebase Console → Authentication → Settings → Authorized domains bölümüne ekleyin.`,
+        };
+      case 'auth/popup-blocked':
+        return {
+          code: rawCode,
+          message:
+            'Tarayıcı açılır giriş penceresini engelledi. Adres çubuğundan açılır pencereye izin verebilir veya aşağıdaki "Yönlendirmeyle Giriş Yap" butonunu kullanabilirsiniz.',
+        };
+      case 'auth/popup-closed-by-user':
+        return {
+          code: rawCode,
+          message: 'Giriş penceresi tamamlanmadan kapatıldı. Tekrar deneyebilirsiniz.',
+        };
+      case 'auth/cancelled-popup-request':
+        return {
+          code: rawCode,
+          message: 'Önceki giriş denemesi iptal edildi. Lütfen tek kez tıklayıp bekleyin.',
+        };
+      case 'auth/network-request-failed':
+        return {
+          code: rawCode,
+          message:
+            'İnternet bağlantısı veya reklam/izleme engelleyici Google girişini engelledi. Bağlantınızı kontrol edip tekrar deneyin.',
+        };
+      case 'auth/operation-not-allowed':
+        return {
+          code: rawCode,
+          message: 'Firebase projesinde Google ile giriş yöntemi etkin değil.',
+        };
+      case 'auth/web-storage-unsupported':
+        return {
+          code: rawCode,
+          message:
+            'Tarayıcınız çerezleri veya yerel depolamayı engelliyor (gizli sekme / sıkı koruma). Çerezlere izin verip tekrar deneyin.',
+        };
+      default:
+        return {
+          code: rawCode || 'unknown',
+          message: `Google ile giriş tamamlanamadı${rawCode ? ` (${rawCode})` : ''}. Tekrar deneyin veya başka bir tarayıcıdan kontrol edin.`,
+        };
+    }
   };
 
   const handleLogin = async () => {
+    if (signingIn) return;
+    setSigningIn(true);
+    setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
-    } catch {
-      notify('error', 'Google ile giriş tamamlanamadı. Açılır pencereye izin verip tekrar deneyin.');
+      setAuthError(null);
+    } catch (error) {
+      const info = describeAuthError(error);
+      console.error('Auth error:', info.code, error);
+      setAuthError(info);
+      notify('error', info.message);
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleRedirectLogin = async () => {
+    if (signingIn) return;
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (error) {
+      const info = describeAuthError(error);
+      console.error('Auth redirect error:', info.code, error);
+      setAuthError(info);
+      notify('error', info.message);
+      setSigningIn(false);
     }
   };
 
   const handleLogout = async () => {
     await signOut(auth);
     setIsAdminUser(false);
+    setAuthError(null);
   };
 
   const resetProductForm = () => {
@@ -523,7 +618,58 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }
   };
 
+  const handleQuickAdjustStock = async (product: Product, delta: number) => {
+    if (!user || !isAdminUser || !productsLiveInDb) return;
+    const nextStock = Math.max(0, Math.round((product.stock ?? 0) + delta));
+    if (nextStock === (product.stock ?? 0)) return;
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, 'products', product.id), {
+        stock: nextStock,
+        updatedAt: serverTimestamp(),
+      });
+      notify('success', `${product.title} stoku ${nextStock} olarak güncellendi.`);
+    } catch (error) {
+      const info = buildFirestoreErrorInfo(error, OperationType.UPDATE, `products/${product.id}`);
+      console.error('Firestore Error: ', JSON.stringify(info));
+      notify('error', 'Stok güncellenemedi.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickToggleProductActive = async (product: Product) => {
+    if (!user || !isAdminUser || !productsLiveInDb) return;
+    const nextActive = !product.active;
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, 'products', product.id), {
+        active: nextActive,
+        updatedAt: serverTimestamp(),
+      });
+      notify(
+        'success',
+        `${product.title} ${nextActive ? 'satışa açıldı (Aktif)' : 'gizlendi (Pasif)'}.`
+      );
+    } catch (error) {
+      const info = buildFirestoreErrorInfo(error, OperationType.UPDATE, `products/${product.id}`);
+      console.error('Firestore Error: ', JSON.stringify(info));
+      notify('error', 'Ürün durumu değiştirilemedi.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const effectiveProducts = hasLiveAdminProducts ? adminProducts : products;
+  const filteredAdminProducts = adminProductSearch.trim()
+    ? effectiveProducts.filter((p) => {
+        const q = adminProductSearch.trim().toLocaleLowerCase('tr-TR');
+        return (
+          p.title.toLocaleLowerCase('tr-TR').includes(q) ||
+          p.category.toLocaleLowerCase('tr-TR').includes(q)
+        );
+      })
+    : effectiveProducts;
   const productsLiveInDb = hasLiveAdminProducts || hasLiveProducts;
   const effectiveCategories = hasLiveAdminCategories ? adminCategories : categories;
   const categoriesLiveInDb = hasLiveAdminCategories || hasLiveCategories;
@@ -745,24 +891,42 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     if (!user || !isAdminUser) return;
     setBusy(true);
     try {
-      const batch = writeBatch(db);
-      if (!hasLiveCategories) {
+      const existingCatIds = new Set(effectiveCategories.map((c) => c.id));
+      const existingProductIds = new Set(effectiveProducts.map((p) => p.id));
+
+      // 1. Seed missing categories separately
+      if (!categoriesLiveInDb) {
         for (const cat of PREVIEW_CATEGORIES) {
-          batch.set(doc(db, 'categories', sanitizeFirestoreId(cat.id)), {
-            name: cat.name,
-            iconKey: cat.iconKey,
-            sortOrder: cat.sortOrder,
-            active: cat.active,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          const catId = sanitizeFirestoreId(cat.id);
+          if (existingCatIds.has(catId)) continue;
+          try {
+            await setDoc(doc(db, 'categories', catId), {
+              name: cat.name,
+              iconKey: cat.iconKey,
+              sortOrder: cat.sortOrder,
+              active: cat.active,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (catErr) {
+            const info = buildFirestoreErrorInfo(catErr, OperationType.CREATE, `categories/${catId}`);
+            console.error('Firestore Error: ', JSON.stringify(info));
+          }
         }
       }
+
+      // 2. Seed products safely one-by-one (create vs update, no relative image paths)
+      let okCount = 0;
+      let firstFailedPath = '';
+      let consecutivePermErrors = 0;
       for (const item of PREVIEW_PRODUCTS) {
         const safeId = sanitizeFirestoreId(item.id.replace('preview_', 'fh_'));
         const listPrice = item.compareAtPrice > item.price ? item.compareAtPrice : item.price;
         const salePrice = item.compareAtPrice > item.price ? item.price : 0;
-        batch.set(doc(db, 'products', safeId), {
+        const safeImageUrl = /^https?:\/\//i.test(item.imageUrl)
+          ? clampString(item.imageUrl, 500)
+          : '';
+        const basePayload = {
           name: clampString(item.title, 120),
           description: clampString(item.description, 1000),
           categoryId: item.categoryId || 'cat_mutfak',
@@ -770,46 +934,74 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           price: listPrice,
           salePrice,
           stock: item.stock || 15,
-          imageUrl: clampString(item.imageUrl, 500),
+          imageUrl: safeImageUrl,
           shopierUrl: clampString(item.shopierUrl, 500),
           dolapUrl: clampString(item.dolapUrl, 500),
           gardropsUrl: clampString(item.gardropsUrl, 500),
           featured: item.featured,
           active: true,
-          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        };
+        const ref = doc(db, 'products', safeId);
+        try {
+          if (existingProductIds.has(safeId)) {
+            await updateDoc(ref, basePayload);
+          } else {
+            await setDoc(ref, {
+              ...basePayload,
+              createdAt: serverTimestamp(),
+            });
+          }
+          okCount += 1;
+          consecutivePermErrors = 0;
+        } catch (prodErr) {
+          const errPath = `products/${safeId}`;
+          const info = buildFirestoreErrorInfo(
+            prodErr,
+            existingProductIds.has(safeId) ? OperationType.UPDATE : OperationType.CREATE,
+            errPath
+          );
+          console.error('Firestore Error: ', JSON.stringify(info));
+          if (!firstFailedPath) firstFailedPath = errPath;
+          const msg = prodErr instanceof Error ? prodErr.message : String(prodErr);
+          if (msg.toLowerCase().includes('permission')) {
+            consecutivePermErrors += 1;
+            if (consecutivePermErrors >= 3) break;
+          }
+        }
       }
-      const camp = PREVIEW_CAMPAIGNS[0];
-      batch.set(doc(db, 'campaigns', 'fh_sezon_firsat'), {
-        title: clampString(camp.title, 120),
-        subtitle: clampString(camp.subtitle, 240),
-        discountPercent: clampNumber(camp.discountPercent, 0, 90),
-        scopeType: camp.scopeType,
-        targetCategoryId: camp.targetCategoryId,
-        targetProductIds: camp.targetProductIds,
-        bannerColorHex: camp.bannerColorHex,
-        active: camp.active,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+
+      // 3. Seed store_settings/main only if absent
       if (!hasLiveAndroidSettings) {
-        batch.set(doc(db, 'store_settings', 'main'), {
-          storeName: DEFAULT_STORE_CONFIG.storeName,
-          announcement: camp.title,
-          whatsappNumber: DEFAULT_STORE_CONFIG.whatsappNumber,
-          shopierStoreUrl: DEFAULT_STORE_CONFIG.shopierStoreUrl,
-          dolapProfileUrl: DEFAULT_STORE_CONFIG.dolapStoreUrl,
-          gardropsProfileUrl: DEFAULT_STORE_CONFIG.gardropsStoreUrl,
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          await setDoc(doc(db, 'store_settings', 'main'), {
+            storeName: DEFAULT_STORE_CONFIG.storeName,
+            announcement: '',
+            whatsappNumber: DEFAULT_STORE_CONFIG.whatsappNumber,
+            shopierStoreUrl: DEFAULT_STORE_CONFIG.shopierStoreUrl,
+            dolapProfileUrl: DEFAULT_STORE_CONFIG.dolapStoreUrl,
+            gardropsProfileUrl: DEFAULT_STORE_CONFIG.gardropsStoreUrl,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (setErr) {
+          const info = buildFirestoreErrorInfo(setErr, OperationType.CREATE, 'store_settings/main');
+          console.error('Firestore Error: ', JSON.stringify(info));
+        }
       }
-      await batch.commit();
-      notify('success', 'Örnek kategoriler, ürünler ve kampanya Android veritabanına aktarıldı.');
-    } catch (error) {
-      const info = buildFirestoreErrorInfo(error, OperationType.WRITE, 'products');
-      console.error('Firestore Error: ', JSON.stringify(info));
-      notify('error', 'Örnek katalog yüklenirken hata oluştu.');
+
+      if (okCount === 0) {
+        notify(
+          'error',
+          `Yazma izni reddedildi (${firstFailedPath || 'products'}). Android Firebase projesinde fhstore003@gmail.com yönetici yetkisini ve products güvenlik kurallarını kontrol edin.`
+        );
+      } else {
+        notify(
+          firstFailedPath ? 'error' : 'success',
+          `${okCount} ürün Android veritabanına aktarıldı.${
+            firstFailedPath ? ` Bazı kayıtlar atlandı (${firstFailedPath}).` : ''
+          }`
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -1112,22 +1304,22 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="admin-modal-title"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#E4DFD5] bg-white shadow-2xl"
+        className="flex h-[100dvh] w-full max-w-5xl flex-col overflow-hidden rounded-none border-0 bg-white shadow-2xl sm:h-auto sm:max-h-[90vh] sm:rounded-xl sm:border sm:border-[#E4DFD5]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[#ECEAE4] px-6 py-4">
-          <div>
-            <h2 id="admin-modal-title" className="font-display text-xl font-medium text-[#111315]">
+        <div className="flex items-center justify-between gap-2 border-b border-[#ECEAE4] px-4 py-3 sm:px-6 sm:py-4">
+          <div className="min-w-0">
+            <h2 id="admin-modal-title" className="truncate font-display text-lg font-medium text-[#111315] sm:text-xl">
               Mağaza Yönetim Paneli
             </h2>
-            <p className="text-xs text-[#5C5E62]">
+            <p className="hidden truncate text-xs text-[#5C5E62] sm:block">
               Android veritabanı ({firebaseProjectInfo.firestoreDatabaseId}) ile canlı eşzamanlı çalışır.
             </p>
           </div>
@@ -1156,13 +1348,21 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         {statusMessage && (
           <div
             role="status"
-            className={`border-b px-6 py-2.5 text-xs font-medium ${
+            className={`flex items-center justify-between gap-3 border-b px-6 py-2.5 text-xs font-medium ${
               statusMessage.type === 'success'
                 ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
                 : 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
             }`}
           >
-            {statusMessage.text}
+            <span>{statusMessage.text}</span>
+            <button
+              type="button"
+              onClick={() => setStatusMessage(null)}
+              className="shrink-0 rounded p-0.5 opacity-70 hover:opacity-100"
+              aria-label="Bildirimi kapat"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
 
@@ -1175,14 +1375,58 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             <p className="mt-2 max-w-md text-sm text-[#5C5E62]">
               Android mağaza veritabanındaki ürünleri, kategorileri, kampanyaları ve siparişleri yönetmek için yetkili Google hesabınızla ({BOOTSTRAP_ADMIN_EMAIL}) giriş yapın.
             </p>
-            <button
-              type="button"
-              onClick={handleLogin}
-              className="mt-6 inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#242E34] px-6 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1A2227]"
-            >
-              <LogIn className="h-4 w-4" aria-hidden="true" />
-              <span>Google ile Giriş Yap</span>
-            </button>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={handleLogin}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#242E34] px-6 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1A2227] disabled:opacity-60"
+              >
+                <LogIn className="h-4 w-4" aria-hidden="true" />
+                <span>{signingIn ? 'Giriş açılıyor...' : 'Google ile Giriş Yap'}</span>
+              </button>
+              {authError?.code === 'auth/popup-blocked' &&
+                typeof window !== 'undefined' &&
+                window.self === window.top && (
+                  <button
+                    type="button"
+                    disabled={signingIn}
+                    onClick={handleRedirectLogin}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#242E34] bg-white px-5 py-2.5 text-sm font-medium text-[#242E34] transition-colors hover:bg-[#F8F6F1] disabled:opacity-60"
+                  >
+                    <span>Yönlendirmeyle Giriş Yap</span>
+                  </button>
+                )}
+            </div>
+            {authError && (
+              <div className="mt-5 w-full max-w-md rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-4 text-left text-xs leading-relaxed text-[#991B1B]">
+                <p className="font-semibold">{authError.message}</p>
+                {authError.code === 'auth/unauthorized-domain' && typeof window !== 'undefined' && (
+                  <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-[#FECACA] bg-white px-3 py-2">
+                    <code className="truncate text-[11px] text-[#111315]">
+                      {window.location.hostname}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => copyValue('auth-domain', window.location.hostname)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded bg-[#242E34] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#1A2227]"
+                    >
+                      {copiedKey === 'auth-domain' ? (
+                        <>
+                          <Check className="h-3 w-3" />
+                          <span>Kopyalandı</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Kopyala</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ) : checkingAdmin ? (
           <div className="px-6 py-16 text-center text-sm text-[#5C5E62]">
@@ -1194,12 +1438,32 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               Yetkili Yönetici Hesabı Gerekli
             </h3>
             <p className="mt-2 max-w-md text-sm text-[#5C5E62]">
-              Şu anda <strong>{user.email}</strong> ile giriş yaptınız. Veritabanı yazma yetkisi yalnızca mağaza yöneticisi ({BOOTSTRAP_ADMIN_EMAIL}) için açıktır.
+              Şu anda <strong>{user.email}</strong> ile giriş yaptınız. Yönetici yetkisi almak için aşağıdaki kullanıcı kimliğini (UID) ana yöneticiye ({BOOTSTRAP_ADMIN_EMAIL}) iletin.
             </p>
+            <div className="mt-5 flex w-full max-w-md items-center justify-between gap-2 rounded-lg border border-[#DCD6C8] bg-[#F8F6F1] px-3 py-2">
+              <code className="truncate text-[11px] text-[#111315]">{user.uid}</code>
+              <button
+                type="button"
+                onClick={() => copyValue('my-uid', user.uid)}
+                className="inline-flex shrink-0 items-center gap-1 rounded bg-[#242E34] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#1A2227]"
+              >
+                {copiedKey === 'my-uid' ? (
+                  <>
+                    <Check className="h-3 w-3" />
+                    <span>Kopyalandı</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>UID Kopyala</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         ) : (
           <div className="flex flex-1 flex-col overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-[#ECEAE4] bg-[#F8F6F1] px-6 py-2.5 overflow-x-auto">
+            <div className="flex items-center gap-2 border-b border-[#ECEAE4] bg-[#F8F6F1] px-3 py-2 sm:px-6 sm:py-2.5 overflow-x-auto">
               <button
                 type="button"
                 onClick={() => setActiveTab('products')}
@@ -1262,6 +1526,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setActiveTab('admins')}
+                className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'admins'
+                    ? 'bg-[#242E34] text-white'
+                    : 'text-[#4A4C50] hover:bg-white'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Yöneticiler</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTab('settings')}
                 className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'settings'
@@ -1274,7 +1550,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-6">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
               {activeTab === 'products' && (
                 <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
                   <form onSubmit={handleSaveProduct} className="space-y-4 lg:col-span-5">
@@ -1505,9 +1781,26 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       )}
                     </div>
 
+                    <div className="relative">
+                      <Search
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="text"
+                        value={adminProductSearch}
+                        onChange={(e) => setAdminProductSearch(e.target.value)}
+                        placeholder="Ürün veya kategori ara..."
+                        className="w-full rounded-lg border border-[#DCD6C8] bg-white py-2.5 pl-9 pr-3 text-sm focus:border-[#242E34] focus:outline-none"
+                      />
+                    </div>
+
                     <div className="divide-y divide-[#ECEAE4] rounded-xl border border-[#E4DFD5]">
-                      {effectiveProducts.map((product) => (
-                        <div key={product.id} className="flex items-center justify-between gap-4 p-3.5">
+                      {filteredAdminProducts.map((product) => (
+                        <div
+                          key={product.id}
+                          className="flex flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                        >
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-sm font-semibold text-[#111315]">
                               {product.title}
@@ -1527,7 +1820,46 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                               · Stok: {product.stock}
                             </p>
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {productsLiveInDb && (
+                              <>
+                                <div className="inline-flex items-center rounded-lg border border-[#DCD6C8] bg-white">
+                                  <button
+                                    type="button"
+                                    disabled={busy || product.stock <= 0}
+                                    onClick={() => handleQuickAdjustStock(product, -1)}
+                                    className="flex h-9 w-9 items-center justify-center text-[#111315] hover:bg-[#F1EFEA] disabled:opacity-40"
+                                    aria-label={`${product.title} stok azalt`}
+                                  >
+                                    <Minus className="h-3.5 w-3.5" />
+                                  </button>
+                                  <span className="min-w-[28px] text-center text-xs font-semibold tabular-nums">
+                                    {product.stock}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleQuickAdjustStock(product, 1)}
+                                    className="flex h-9 w-9 items-center justify-center text-[#111315] hover:bg-[#F1EFEA] disabled:opacity-40"
+                                    aria-label={`${product.title} stok artır`}
+                                  >
+                                    <Plus className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleQuickToggleProductActive(product)}
+                                  className={`min-h-[36px] rounded-lg border px-2.5 text-[11px] font-semibold transition-colors ${
+                                    product.active
+                                      ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534] hover:bg-[#DCFCE7]'
+                                      : 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] hover:bg-[#FEE2E2]'
+                                  }`}
+                                >
+                                  {product.active ? 'Aktif' : 'Pasif'}
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
                               onClick={() => startEditProduct(product)}
@@ -1550,6 +1882,11 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           </div>
                         </div>
                       ))}
+                      {filteredAdminProducts.length === 0 && (
+                        <p className="p-6 text-center text-xs text-[#6B7280]">
+                          Aramaya uygun ürün bulunamadı.
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -2027,11 +2364,23 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
               {activeTab === 'import' && user && (
                 <CatalogImportSection
+                  existingProducts={effectiveProducts}
                   existingCategories={effectiveCategories}
                   storeConfig={storeConfig}
                   hasLiveAndroidSettings={hasLiveAndroidSettings}
                   hasLiveWebConfig={hasLiveWebConfig}
                   userId={user.uid}
+                  busy={busy}
+                  setBusy={setBusy}
+                  notify={notify}
+                />
+              )}
+
+              {activeTab === 'admins' && user && (
+                <AdminTeamSection
+                  currentUserId={user.uid}
+                  currentUserEmail={user.email || ''}
+                  bootstrapAdminEmail={BOOTSTRAP_ADMIN_EMAIL}
                   busy={busy}
                   setBusy={setBusy}
                   notify={notify}

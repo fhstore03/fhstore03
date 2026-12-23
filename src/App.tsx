@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
+import { getRedirectResult, onAuthStateChanged, User } from 'firebase/auth';
 import {
   collection,
   doc,
@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import {
   ArrowRight,
+  Boxes,
   ExternalLink,
   Menu,
   Percent,
@@ -50,6 +51,7 @@ import {
   PREVIEW_CATEGORIES,
   PREVIEW_PRODUCTS,
 } from './data/defaultCatalog';
+import { HTML_IMPORTED_CATALOG } from './data/importedHtmlCatalog';
 import {
   auth,
   buildFirestoreErrorInfo,
@@ -68,6 +70,7 @@ import {
 } from './types';
 import {
   buildInstagramUrl,
+  buildWholesaleWhatsAppUrl,
   formatTRY,
   normalizeWhatsAppNumber,
   sanitizeExternalUrl,
@@ -77,6 +80,11 @@ import { getShareableStoreUrl } from './utils/shareUtils';
 const CART_STORAGE_KEY = 'fh_store_cart_v1';
 const LAST_RECEIPT_STORAGE_KEY = 'fh_last_receipt_v1';
 const DISCOUNT_TAB = '__indirimli__';
+const BUNDLED_IMAGE_BY_ID = new Map(
+  HTML_IMPORTED_CATALOG.products
+    .filter((p) => Boolean(p.imageUrl))
+    .map((p) => [p.id, p.imageUrl])
+);
 
 type SortOrder = 'featured' | 'price-asc' | 'price-desc';
 
@@ -172,6 +180,9 @@ export default function App() {
   }, [cart]);
 
   useEffect(() => {
+    void getRedirectResult(auth).catch((error) => {
+      console.error('Redirect auth error:', error);
+    });
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setAuthReady(true);
@@ -266,7 +277,10 @@ export default function App() {
                 price: sellingPrice,
                 compareAtPrice: comparePrice,
                 stock,
-                imageUrl: String(data.imageUrl || data.image || data.photoUrl || ''),
+                imageUrl:
+                  String(data.imageUrl || data.image || data.photoUrl || '') ||
+                  BUNDLED_IMAGE_BY_ID.get(d.id) ||
+                  '',
                 variants: rawVariants.map(String),
                 inStock: active && (data.inStock !== undefined ? Boolean(data.inStock) && stock > 0 : stock > 0),
                 featured: Boolean(data.featured),
@@ -1256,6 +1270,21 @@ export default function App() {
                         <span>Gardrops Mağazamız</span>
                       </span>
                       <ExternalLink className="h-4 w-4 text-[#555D63]" aria-hidden="true" />
+                    </a>
+                  )}
+
+                  {whatsappDirectUrl && (
+                    <a
+                      href={buildWholesaleWhatsAppUrl(storeConfig)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between rounded-xl border border-[#D99B78]/50 bg-[#FBF4EF] px-4 py-3.5 text-sm font-semibold text-[#242E34] transition-colors hover:bg-[#F5E7DC]"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Boxes className="h-5 w-5 shrink-0 text-[#A8623B]" aria-hidden="true" />
+                        <span>Toptan / Kurumsal Teklif</span>
+                      </span>
+                      <ExternalLink className="h-4 w-4 text-[#A8623B]" aria-hidden="true" />
                     </a>
                   )}
                 </div>

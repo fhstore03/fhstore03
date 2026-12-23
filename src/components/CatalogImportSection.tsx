@@ -4,7 +4,6 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-  writeBatch,
 } from 'firebase/firestore';
 import {
   Check,
@@ -30,12 +29,14 @@ import {
   Category,
   clampNumber,
   clampString,
+  Product,
   sanitizeFirestoreId,
   StoreConfig,
 } from '../types';
 import { formatTRY } from '../utils/orderLinks';
 
 interface CatalogImportSectionProps {
+  existingProducts: Product[];
   existingCategories: Category[];
   storeConfig: StoreConfig;
   hasLiveAndroidSettings: boolean;
@@ -171,6 +172,7 @@ function parseCustomHtmlCatalog(htmlText: string): ImportedCatalogBundle | null 
 }
 
 export const CatalogImportSection: React.FC<CatalogImportSectionProps> = ({
+  existingProducts,
   existingCategories,
   storeConfig,
   hasLiveAndroidSettings,
@@ -297,10 +299,12 @@ export const CatalogImportSection: React.FC<CatalogImportSectionProps> = ({
     if (!rawUrl) return '';
     if (/^https?:\/\//i.test(rawUrl)) return clampString(rawUrl, 500);
     const trimmedBase = imageBaseUrl.trim().replace(/\/+$/, '');
-    if (trimmedBase && rawUrl.startsWith('/')) {
+    if (/^https?:\/\//i.test(trimmedBase) && rawUrl.startsWith('/')) {
       return clampString(`${trimmedBase}${rawUrl}`, 500);
     }
-    return clampString(rawUrl, 500);
+    // Relative /assets/... paths can be rejected by strict Firestore URL rules and fail on Android;
+    // send empty string so the web storefront resolves bundled images by product ID cleanly.
+    return '';
   };
 
   const handleImportProducts = async () => {
@@ -313,78 +317,156 @@ export const CatalogImportSection: React.FC<CatalogImportSectionProps> = ({
     setBusy(true);
     try {
       const existingCatMap = new Map(existingCategories.map((c) => [c.id, c]));
+      const existingProductIds = new Set(existingProducts.map((p) => p.id));
       const fallbackStock = Math.round(clampNumber(Number(defaultStock), 0, 100000));
 
-      // Step 1: Ensure missing categories exist if requested
+      // Step 1: Create only truly missing categories in their own isolated try/catch
+      const failedCategories: string[] = [];
       if (ensureCategories) {
         const missingCats = bundle.categories.filter((c) => {
           const used = chosen.some((p) => p.categoryId === c.id);
           return used && !existingCatMap.has(c.id);
         });
-        if (missingCats.length > 0) {
-          const catBatch = writeBatch(db);
-          for (const cat of missingCats) {
-            catBatch.set(
-              doc(db, 'categories', sanitizeFirestoreId(cat.id)),
-              {
-                name: clampString(cat.name, 60),
-                iconKey: cat.iconKey || 'tag',
-                sortOrder: cat.sortOrder,
-                active: true,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              },
-              { merge: true }
-            );
-          }
-          await catBatch.commit();
-        }
-      }
-
-      // Step 2: Import selected products in safe batches (Android schema compatible)
-      const CHUNK_SIZE = 200;
-      for (let i = 0; i < chosen.length; i += CHUNK_SIZE) {
-        const slice = chosen.slice(i, i + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        for (const item of slice) {
-          const safeId = sanitizeFirestoreId(item.id);
-          const matchedExistingCat = existingCatMap.get(item.categoryId);
-          const categoryName = clampString(matchedExistingCat?.name || item.categoryName, 60);
-          const stock = item.active ? fallbackStock : 0;
-
-          batch.set(
-            doc(db, 'products', safeId),
-            {
-              name: clampString(item.name, 120),
-              description: clampString(item.description, 1000),
-              categoryId: sanitizeFirestoreId(item.categoryId),
-              categoryName,
-              price: clampNumber(item.price, 0, 10000000),
-              salePrice: clampNumber(item.salePrice, 0, 10000000),
-              stock,
-              imageUrl: resolveImageUrl(item.imageUrl),
-              shopierUrl: '',
-              dolapUrl: '',
-              gardropsUrl: '',
-              featured: item.featured,
-              active: item.active,
+        for (const cat of missingCats) {
+          const catId = sanitizeFirestoreId(cat.id);
+          try {
+            await setDoc(doc(db, 'categories', catId), {
+              name: clampString(cat.name, 60),
+              iconKey: cat.iconKey || 'tag',
+              sortOrder: cat.sortOrder,
+              active: true,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
+            });
+            existingCatMap.set(catId, {
+              id: catId,
+              name: clampString(cat.name, 60),
+              iconKey: cat.iconKey || 'tag',
+              sortOrder: cat.sortOrder,
+              active: true,
+            });
+          } catch (catError) {
+            const info = buildFirestoreErrorInfo(
+              catError,
+              OperationType.CREATE,
+              `categories/${catId}`
+            );
+            console.error('Firestore Error: ', JSON.stringify(info));
+            failedCategories.push(cat.name);
+          }
         }
-        await batch.commit();
       }
 
+      // Step 2: Write products individually with create/update separation & retry
+      // so one rejected document never blocks the rest or hides the real failing path.
+      let createdCount = 0;
+      let updatedCount = 0;
+      let consecutivePermissionErrors = 0;
+      let firstFailedPath = '';
+      let firstFailedReason = '';
+      const failedProducts: string[] = [];
+
+      for (const item of chosen) {
+        const safeId = sanitizeFirestoreId(item.id);
+        const matchedExistingCat = existingCatMap.get(item.categoryId);
+        const categoryName = clampString(matchedExistingCat?.name || item.categoryName, 60);
+        const stock = item.active ? fallbackStock : 0;
+        const basePayload = {
+          name: clampString(item.name, 120),
+          description: clampString(item.description, 1000),
+          categoryId: sanitizeFirestoreId(item.categoryId),
+          categoryName,
+          price: clampNumber(item.price, 0, 10000000),
+          salePrice: clampNumber(item.salePrice, 0, 10000000),
+          stock,
+          imageUrl: resolveImageUrl(item.imageUrl),
+          shopierUrl: '',
+          dolapUrl: '',
+          gardropsUrl: '',
+          featured: item.featured,
+          active: item.active,
+          updatedAt: serverTimestamp(),
+        };
+        const ref = doc(db, 'products', safeId);
+
+        try {
+          if (existingProductIds.has(safeId)) {
+            await updateDoc(ref, basePayload);
+            updatedCount += 1;
+          } else {
+            try {
+              await setDoc(ref, {
+                ...basePayload,
+                createdAt: serverTimestamp(),
+              });
+              createdCount += 1;
+            } catch (createErr) {
+              // If the document already existed outside the loaded list, retry as update without createdAt
+              const code =
+                typeof createErr === 'object' && createErr !== null && 'code' in createErr
+                  ? String((createErr as { code?: unknown }).code || '')
+                  : '';
+              if (code === 'permission-denied') {
+                await updateDoc(ref, basePayload);
+                updatedCount += 1;
+              } else {
+                throw createErr;
+              }
+            }
+          }
+          consecutivePermissionErrors = 0;
+        } catch (itemError) {
+          const op = existingProductIds.has(safeId) ? OperationType.UPDATE : OperationType.CREATE;
+          const errPath = `products/${safeId}`;
+          const info = buildFirestoreErrorInfo(itemError, op, errPath);
+          console.error('Firestore Error: ', JSON.stringify(info));
+          failedProducts.push(item.name);
+
+          const msg = itemError instanceof Error ? itemError.message : String(itemError);
+          if (!firstFailedPath) {
+            firstFailedPath = errPath;
+            firstFailedReason = msg;
+          }
+          if (msg.toLowerCase().includes('permission')) {
+            consecutivePermissionErrors += 1;
+            if (consecutivePermissionErrors >= 3) {
+              break;
+            }
+          }
+        }
+      }
+
+      const succeededTotal = createdCount + updatedCount;
+      if (succeededTotal === 0) {
+        const isPerm = firstFailedReason.toLowerCase().includes('permission');
+        notify(
+          'error',
+          isPerm
+            ? `Yazma izni reddedildi (${firstFailedPath || 'products'}). Android veritabanı güvenlik kurallarında fhstore003@gmail.com / admins yetkisi eksik veya ürün şeması farklı olabilir.`
+            : `Hiçbir ürün aktarılamadı (${firstFailedPath || 'products'}).`
+        );
+        return;
+      }
+
+      const usedEmptyFallback =
+        !imageBaseUrl.trim() && chosen.some((p) => p.imageUrl.startsWith('/'));
+      const warningParts: string[] = [];
+      if (failedCategories.length > 0) {
+        warningParts.push(`${failedCategories.length} kategori eklenemedi`);
+      }
+      if (failedProducts.length > 0) {
+        warningParts.push(`${failedProducts.length} ürün atlandı (${firstFailedPath})`);
+      }
       notify(
-        'success',
-        `${chosen.length} ürün Android ve Web ortak veritabanına aktarıldı.`
+        failedProducts.length > 0 ? 'error' : 'success',
+        `${succeededTotal} ürün aktarıldı (${createdCount} yeni, ${updatedCount} güncel).${
+          warningParts.length > 0 ? ` Uyarı: ${warningParts.join(', ')}.` : ''
+        }${
+          usedEmptyFallback
+            ? ' Görseller webde otomatik görünür; mobilde de görünmesi için Vercel https:// adresini girip tekrar aktarabilirsin.'
+            : ''
+        }`
       );
-    } catch (error) {
-      const info = buildFirestoreErrorInfo(error, OperationType.WRITE, 'products');
-      console.error('Firestore Error: ', JSON.stringify(info));
-      notify('error', 'Ürünler aktarılırken hata oluştu. Yetkileri ve bağlantıyı kontrol edin.');
     } finally {
       setBusy(false);
     }
